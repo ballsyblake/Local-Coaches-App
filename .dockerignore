@@ -1,0 +1,8 @@
+node_modules
+.next
+generated
+.env
+.env.local
+prisma/*.db*
+.mail-outbox.log
+.git
