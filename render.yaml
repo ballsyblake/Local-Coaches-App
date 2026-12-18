@@ -1,0 +1,54 @@
+# Render blueprint — free tier.
+#
+# New → Blueprint, point it at this repo, and fill in the `sync: false` values
+# when prompted. No disk: the free plan's filesystem is ephemeral, so all state,
+# uploaded evidence included, lives in a hosted Turso database.
+#
+# Free instances sleep after 15 idle minutes; the next request takes 30-60s.
+services:
+  - type: web
+    # Render matches services by name. Renaming this later orphans the running
+    # service and creates a new one at a new URL.
+    name: coach-finder
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+
+    envVars:
+      # Comma-separated addresses made ADMIN on every boot. A sign-in link for
+      # each admin with no live session is printed to the deploy log.
+      - key: ADMIN_EMAILS
+        sync: false
+
+      # Turso:
+      #   turso db create coach-finder
+      #   turso db show coach-finder --url
+      #   turso db tokens create coach-finder
+      - key: DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+
+      # Required in production: coaches and clubs sign up themselves, so
+      # sign-in links and match notices have to be emailed. Resend's HTTP API
+      # is used because Render's free plan blocks outbound SMTP ports. Without
+      # it, links only reach the server log.
+      - key: RESEND_API_KEY
+        sync: false
+      # A sender on a domain verified with Resend, e.g.
+      # "Coach Finder <no-reply@yourdomain.org>".
+      - key: MAIL_FROM
+        sync: false
+
+      - key: MAX_UPLOAD_MB
+        value: "8"
+
+      # Locked out? Set to "1" and save: the next boot prints a fresh link for
+      # every ADMIN_EMAILS address regardless of sessions. Remove once in.
+      - key: ADMIN_LINK
+        sync: false
+
+# Not listed, so Render doesn't prompt for it:
+#   APP_URL  Only for a custom domain. Otherwise RENDER_EXTERNAL_URL is used.

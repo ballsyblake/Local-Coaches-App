@@ -1,0 +1,439 @@
+// Coach recruitment for community sport clubs.
+//
+// Sport-specific vocabulary (accreditations, age groups, competition levels)
+// is data, not enums. Enums here are workflow states only, which is what the
+// code branches on. SQLite stores enums as TEXT, so adding a value needs no
+// column change.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+enum Role {
+  COACH
+  CLUB_ADMIN
+  ADMIN
+}
+
+enum VerifyStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum VacancyStatus {
+  OPEN
+  FILLED
+  CLOSED
+}
+
+enum Compensation {
+  PAID
+  VOLUNTEER
+  EITHER
+}
+
+/// Which side of the double opt-in flagged interest.
+enum InterestSide {
+  COACH
+  CLUB
+}
+
+/// Things the app remembers between boots, such as the fingerprint of the
+/// reference data it last synced.
+model Meta {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+/* -------------------------------------------------------------------------- */
+/* Identity                                                                   */
+/* -------------------------------------------------------------------------- */
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  role          Role
+  active        Boolean  @default(true)
+  /// Interest and match emails. Sign-in links are always sent.
+  notifyByEmail Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  sessions        Session[]
+  loginTokens     LoginToken[]
+  coachProfile    CoachProfile?
+  clubMemberships ClubMembership[]
+  uploads         Upload[]
+  interests       Interest[]
+  messages        Message[]
+  auditEntries    AuditLog[]
+
+  @@index([role])
+}
+
+model LoginToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  tokenHash  String   @unique
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+/* -------------------------------------------------------------------------- */
+/* Reference data — seeded per sport, editable by an admin                    */
+/* -------------------------------------------------------------------------- */
+
+model Sport {
+  id   String @id @default(cuid())
+  slug String @unique
+  name String
+
+  accreditationTypes AccreditationType[]
+  ageGroups          AgeGroup[]
+  competitionLevels  CompetitionLevel[]
+  coaches            CoachProfile[]
+  clubs              Club[]
+}
+
+/// A ladder of qualifications. A coach meets a requirement when they hold a
+/// verified level on the same ladder at the same or a higher rank, so a B
+/// Diploma satisfies a vacancy asking for a C Diploma. Ranks are not compared
+/// across ladders.
+model AccreditationType {
+  id        String @id @default(cuid())
+  sportId   String
+  sport     Sport  @relation(fields: [sportId], references: [id], onDelete: Cascade)
+  slug      String
+  name      String
+  sortOrder Int    @default(0)
+
+  levels AccreditationLevel[]
+
+  @@unique([sportId, slug])
+}
+
+model AccreditationLevel {
+  id     String            @id @default(cuid())
+  typeId String
+  type   AccreditationType @relation(fields: [typeId], references: [id], onDelete: Cascade)
+  slug   String
+  name   String
+  rank   Int
+
+  held      CoachAccreditation[]
+  vacancies Vacancy[]
+
+  @@unique([typeId, slug])
+}
+
+model AgeGroup {
+  id        String @id @default(cuid())
+  sportId   String
+  sport     Sport  @relation(fields: [sportId], references: [id], onDelete: Cascade)
+  slug      String
+  name      String
+  sortOrder Int    @default(0)
+
+  preferredBy CoachAgeGroup[]
+  vacancies   Vacancy[]
+
+  @@unique([sportId, slug])
+}
+
+model CompetitionLevel {
+  id      String @id @default(cuid())
+  sportId String
+  sport   Sport  @relation(fields: [sportId], references: [id], onDelete: Cascade)
+  slug    String
+  name    String
+  rank    Int
+
+  preferredBy CoachLevel[]
+  clubs       ClubLevel[]
+  vacancies   Vacancy[]
+
+  @@unique([sportId, slug])
+}
+
+/// Suburb centroids. Radius search boxes on lat/lng in SQL, then measures the
+/// exact distance in code — SQLite has no geospatial functions and Turso's
+/// build doesn't promise the maths extension either.
+model Locality {
+  id       String @id @default(cuid())
+  name     String
+  state    String
+  postcode String
+  lat      Float
+  lng      Float
+
+  coaches   CoachProfile[]
+  clubs     Club[]
+  vacancies Vacancy[]
+
+  @@unique([name, state, postcode])
+  @@index([lat, lng])
+  @@index([name])
+}
+
+/* -------------------------------------------------------------------------- */
+/* Coaches                                                                    */
+/* -------------------------------------------------------------------------- */
+
+/// Deliberately small. No date of birth, no address, no working-with-children
+/// check number: clubs verify those themselves once matched, and data we never
+/// hold can't leak.
+model CoachProfile {
+  id                String   @id @default(cuid())
+  userId            String   @unique
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sportId           String
+  sport             Sport    @relation(fields: [sportId], references: [id])
+  firstName         String
+  lastName          String
+  /// Revealed only inside a match, never in search.
+  phone             String?
+  localityId        String
+  locality          Locality @relation(fields: [localityId], references: [id])
+  travelRadiusKm    Int
+  experienceYears   Int?
+  experienceSummary String?
+  availability      String?
+  bio               String?
+  /// A coach can take themselves out of club search without deleting anything.
+  visible           Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  accreditations     CoachAccreditation[]
+  preferredAgeGroups CoachAgeGroup[]
+  preferredLevels    CoachLevel[]
+  interests          Interest[]
+  matches            Match[]
+
+  @@index([localityId])
+}
+
+model CoachAccreditation {
+  id               String             @id @default(cuid())
+  coachId          String
+  coach            CoachProfile       @relation(fields: [coachId], references: [id], onDelete: Cascade)
+  levelId          String
+  level            AccreditationLevel @relation(fields: [levelId], references: [id])
+  /// Certificate number or course reference, as printed. Shown to admins only.
+  reference        String?
+  awardedOn        DateTime?
+  evidenceUploadId String?            @unique
+  evidence         Upload?            @relation(fields: [evidenceUploadId], references: [id], onDelete: SetNull)
+  status           VerifyStatus       @default(PENDING)
+  reviewedAt       DateTime?
+  reviewNote       String?
+  createdAt        DateTime           @default(now())
+
+  @@unique([coachId, levelId])
+  @@index([status])
+}
+
+model CoachAgeGroup {
+  coachId    String
+  coach      CoachProfile @relation(fields: [coachId], references: [id], onDelete: Cascade)
+  ageGroupId String
+  ageGroup   AgeGroup     @relation(fields: [ageGroupId], references: [id], onDelete: Cascade)
+
+  @@id([coachId, ageGroupId])
+}
+
+model CoachLevel {
+  coachId String
+  coach   CoachProfile     @relation(fields: [coachId], references: [id], onDelete: Cascade)
+  levelId String
+  level   CompetitionLevel @relation(fields: [levelId], references: [id], onDelete: Cascade)
+
+  @@id([coachId, levelId])
+}
+
+/* -------------------------------------------------------------------------- */
+/* Clubs                                                                      */
+/* -------------------------------------------------------------------------- */
+
+model Club {
+  id           String       @id @default(cuid())
+  sportId      String
+  sport        Sport        @relation(fields: [sportId], references: [id])
+  name         String
+  localityId   String
+  locality     Locality     @relation(fields: [localityId], references: [id])
+  about        String?
+  /// Contact details are revealed to a coach only inside a match.
+  contactName  String
+  contactEmail String
+  contactPhone String?
+  /// Only a VERIFIED club can post vacancies or flag interest in a coach.
+  status       VerifyStatus @default(PENDING)
+  reviewedAt   DateTime?
+  reviewNote   String?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  levels    ClubLevel[]
+  members   ClubMembership[]
+  vacancies Vacancy[]
+
+  @@index([status])
+}
+
+model ClubLevel {
+  clubId  String
+  club    Club             @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  levelId String
+  level   CompetitionLevel @relation(fields: [levelId], references: [id], onDelete: Cascade)
+
+  @@id([clubId, levelId])
+}
+
+model ClubMembership {
+  clubId    String
+  club      Club     @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([clubId, userId])
+  @@index([userId])
+}
+
+/* -------------------------------------------------------------------------- */
+/* Vacancies and the double opt-in                                            */
+/* -------------------------------------------------------------------------- */
+
+model Vacancy {
+  id                    String              @id @default(cuid())
+  clubId                String
+  club                  Club                @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  title                 String
+  ageGroupId            String
+  ageGroup              AgeGroup            @relation(fields: [ageGroupId], references: [id])
+  levelId               String
+  level                 CompetitionLevel    @relation(fields: [levelId], references: [id])
+  compensation          Compensation
+  requiredAccreditationId String?
+  requiredAccreditation AccreditationLevel? @relation(fields: [requiredAccreditationId], references: [id])
+  /// Defaults to the club's, but a club can train at more than one ground.
+  localityId            String
+  locality              Locality            @relation(fields: [localityId], references: [id])
+  startDate             DateTime
+  description           String?
+  status                VacancyStatus       @default(OPEN)
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+
+  interests Interest[]
+  matches   Match[]
+
+  @@index([status])
+  @@index([clubId])
+}
+
+/// One side saying yes. Every interest is about a (coach, vacancy) pair: a
+/// club flags a coach *for* a vacancy, so a match always knows what it's for.
+model Interest {
+  id        String       @id @default(cuid())
+  coachId   String
+  coach     CoachProfile @relation(fields: [coachId], references: [id], onDelete: Cascade)
+  vacancyId String
+  vacancy   Vacancy      @relation(fields: [vacancyId], references: [id], onDelete: Cascade)
+  side      InterestSide
+  /// Who clicked — for a club, which of its admins. Nulled, not cascaded, when
+  /// that admin deletes their account: the club's interest still stands.
+  byUserId  String?
+  byUser    User?        @relation(fields: [byUserId], references: [id], onDelete: SetNull)
+  createdAt DateTime     @default(now())
+
+  @@unique([coachId, vacancyId, side])
+  @@index([vacancyId])
+}
+
+/// Both sides said yes. Created in the same transaction as the second
+/// interest; its existence is what unlocks contact details.
+model Match {
+  id        String       @id @default(cuid())
+  coachId   String
+  coach     CoachProfile @relation(fields: [coachId], references: [id], onDelete: Cascade)
+  vacancyId String
+  vacancy   Vacancy      @relation(fields: [vacancyId], references: [id], onDelete: Cascade)
+  createdAt DateTime     @default(now())
+
+  messages Message[]
+
+  @@unique([coachId, vacancyId])
+}
+
+model Message {
+  id        String   @id @default(cuid())
+  matchId   String
+  match     Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  senderId  String
+  sender    User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  body      String
+  createdAt DateTime @default(now())
+
+  @@index([matchId, createdAt])
+}
+
+/* -------------------------------------------------------------------------- */
+/* Files and audit                                                            */
+/* -------------------------------------------------------------------------- */
+
+/// Stored as rows so the app runs on a host with no disk. `data` is omitted
+/// from every query by default; see src/lib/db.ts.
+model Upload {
+  id        String   @id @default(cuid())
+  ownerId   String
+  owner     User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  filename  String
+  mimeType  String
+  size      Int
+  data      Bytes
+  createdAt DateTime @default(now())
+
+  accreditation CoachAccreditation?
+
+  @@index([ownerId])
+}
+
+/// Verification decisions. Survives the subject's account deletion with the
+/// ids left as they were and no personal data in `note`, so the admin team can
+/// still answer "who approved this club" without keeping the person.
+model AuditLog {
+  id          String   @id @default(cuid())
+  actorId     String?
+  actor       User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  action      String
+  subjectType String
+  subjectId   String
+  note        String?
+  createdAt   DateTime @default(now())
+
+  @@index([subjectType, subjectId])
+}

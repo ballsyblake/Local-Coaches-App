@@ -1,0 +1,24 @@
+node_modules
+.next
+out
+build
+
+# Environment variables — copy .env.example to .env
+.env
+.env.local
+
+# Generated Prisma client
+/generated/prisma
+
+# Local SQLite database
+prisma/*.db
+prisma/*.db-journal
+prisma/*.db-shm
+prisma/*.db-wal
+
+# Dev-mode mail outbox
+.mail-outbox.log
+
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
